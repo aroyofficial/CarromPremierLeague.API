@@ -68,6 +68,7 @@ class ScheduleMatch(BaseModel):
     golden_strike: bool
     winner_team_id: Optional[int] = None
     toss_outcome: Optional[int] = None
+    surrendered_by: Optional[int] = None
     started_at: Optional[str] = None
     extra_started_at: Optional[str] = None
     duration: Optional[int] = None

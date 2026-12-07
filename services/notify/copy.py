@@ -34,12 +34,26 @@ def _day_label(value) -> str:
 def result_line(match: dict) -> str:
     if int(match.get("status") or 0) != 3:
         return ""
+    team1_name = match.get("team1_name") or "Team 1"
+    team2_name = match.get("team2_name") or "Team 2"
+    surrendered_by = match.get("surrendered_by")
+    if surrendered_by is not None:
+        team1_id = match.get("team1_id") if match.get("team1_id") is not None else match.get("team1")
+        team2_id = match.get("team2_id") if match.get("team2_id") is not None else match.get("team2")
+        if team1_id is not None and int(surrendered_by) == int(team1_id):
+            return f"{team1_name} surrendered · {team2_name} awarded the match"
+        if team2_id is not None and int(surrendered_by) == int(team2_id):
+            return f"{team2_name} surrendered · {team1_name} awarded the match"
+        if int(match.get("outcome") or 3) == 1:
+            return f"{team2_name} surrendered · {team1_name} awarded the match"
+        if int(match.get("outcome") or 3) == 2:
+            return f"{team1_name} surrendered · {team2_name} awarded the match"
     net = match.get("net_points")
     margin = f" by {net}" if net not in (None, "") else ""
     if int(match.get("outcome") or 3) == 1:
-        return f"{match.get('team1_name') or 'Team 1'} won{margin}"
+        return f"{team1_name} won{margin}"
     if int(match.get("outcome") or 3) == 2:
-        return f"{match.get('team2_name') or 'Team 2'} won{margin}"
+        return f"{team2_name} won{margin}"
     return "Match drawn"
 
 

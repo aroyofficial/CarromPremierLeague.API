@@ -8,8 +8,10 @@ from enums.match_category import MatchCategory
 from enums.match_outcome import MatchOutcome
 from enums.match_status import MatchStatus
 from repositories.match_repository import MatchRepository
-from schemas.match_schema import MatchResponse, MatchUpdateRequest
+from repositories.schedule_repository import ScheduleRepository, apply_league_result
+from schemas.match_schema import MatchResponse, MatchSurrenderRequest, MatchUpdateRequest
 from services.match_service import MatchService
+from services.notify.copy import summary
 from services.match_rules import (
     EXTRA_SECONDS,
     REGULATION_SECONDS,
@@ -504,4 +506,403 @@ class ScorecardScoreTests(unittest.TestCase):
     def test_a_fine_that_cannot_be_paid_returns_nothing(self):
         scores = colour_scores({"a": {"own": 1, "opponent": 0, "fines": 4}, "b": {"own": 0, "opponent": 0, "fines": 0}})
         self.assertEqual(scores["a"], 0)
+
+
+class FakeSurrenderDb:
+    def __init__(self, row, participant_count=6, league_table=None, knockout_rows=None):
+        self.row = dict(row) if row is not None else None
+        self.participant_count = participant_count
+        self.league_table = league_table or []
+        self.knockout_rows = list(knockout_rows or [])
+        self.executed: list[tuple[str, tuple | None]] = []
+        self.committed = 0
+
+    def cursor(self, dictionary=False):
+        db = self
+
+        class Cursor:
+            lastrowid = 99
+
+            def execute(self, sql, params=None):
+                normalized = " ".join(sql.split())
+                db.executed.append((normalized, params))
+                if normalized.startswith("UPDATE tblMatches") and db.row is not None:
+                    if "SurrenderedBy = %s" in normalized and params:
+                        status, outcome, net_points, surrendered_by, _ = params
+                        db.row["Status"] = status
+                        db.row["Outcome"] = outcome
+                        db.row["NetPoints"] = net_points
+                        db.row["SurrenderedBy"] = surrendered_by
+                        db.row["CompletedAt"] = db.row.get("CompletedAt") or datetime(
+                            2026, 11, 22, 12, 0, tzinfo=timezone.utc
+                        )
+                    elif "SurrenderedBy = NULL" in normalized and params:
+                        status, outcome, toss, _ = params
+                        db.row.update(
+                            Status=status,
+                            Outcome=outcome,
+                            TossOutcome=toss,
+                            NetPoints=None,
+                            Duration=None,
+                            Extra=None,
+                            GoldenStrike=0,
+                            SurrenderedBy=None,
+                            ReadyAt=None,
+                            StartedAt=None,
+                            ExtraStartedAt=None,
+                            CompletedAt=None,
+                            ConcludedAt=None,
+                        )
+                self._last_sql = normalized
+
+            def fetchone(self):
+                sql = getattr(self, "_last_sql", "")
+                if "FROM tblMatches WHERE Id = %s" in sql:
+                    return dict(db.row) if db.row is not None else None
+                if "COUNT(*) AS ParticipantCount" in sql:
+                    return {"ParticipantCount": db.participant_count}
+                if "TotalLeagueMatches" in sql:
+                    return {"TotalLeagueMatches": 15, "PendingLeagueMatches": 0}
+                if "PlayoffDate" in sql:
+                    return {"PlayoffDate": date(2026, 12, 27)}
+                if "NextOrder" in sql:
+                    return {"NextOrder": 20}
+                if "PendingCount" in sql:
+                    return {"PendingCount": 0}
+                if "SELECT TOP (1) Id, Status, Team1, Team2, Outcome, [Order]" in sql:
+                    return None
+                return dict(db.row) if db.row is not None else None
+
+            def fetchall(self):
+                sql = getattr(self, "_last_sql", "")
+                if "usp_GetLeagueTable" in sql:
+                    return list(db.league_table)
+                if "Category IN (%s, %s, %s, %s)" in sql:
+                    rows = list(db.knockout_rows)
+                    if db.row and db.row.get("Category") in (2, 3, 4, 5):
+                        rows = [r for r in rows if r["Id"] != db.row["Id"]] + [dict(db.row)]
+                    return rows
+                return []
+
+            def nextset(self):
+                return False
+
+        return Cursor()
+
+    def commit(self):
+        self.committed += 1
+
+
+def _match_row(**overrides) -> dict:
+    row = {
+        "Id": 7,
+        "Team1": 10,
+        "Team2": 20,
+        "ScheduledDate": date(2026, 11, 21),
+        "Duration": None,
+        "Extra": None,
+        "GoldenStrike": 0,
+        "Category": MatchCategory.League.value,
+        "Status": MatchStatus.Scheduled.value,
+        "SeasonId": 3,
+        "NetPoints": None,
+        "Outcome": MatchOutcome.NotDecided.value,
+        "Order": 4,
+        "TossOutcome": MatchOutcome.NotDecided.value,
+        "SurrenderedBy": None,
+        "ReadyAt": None,
+        "StartedAt": None,
+        "ExtraStartedAt": None,
+        "CompletedAt": None,
+        "ConcludedAt": None,
+    }
+    row.update(overrides)
+    return row
+
+
+class MatchSurrenderTests(unittest.TestCase):
+    def test_surrender_returns_404_when_match_does_not_exist(self):
+        db = FakeSurrenderDb(None)
+        service = MatchService(MatchRepository(db))
+        with self.assertRaises(HTTPException) as raised:
+            service.surrender(999, MatchSurrenderRequest(team_id=10))
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_surrender_rejects_invalid_or_missing_teams_with_400(self):
+        for row, bad_team in (
+            (_match_row(Team1=10, Team2=20), 30),
+            (_match_row(Team1=None, Team2=20, Category=MatchCategory.Final.value), 20),
+            (_match_row(Team1=10, Team2=None, Category=MatchCategory.Final.value), 10),
+            (_match_row(Team1=None, Team2=None, Category=MatchCategory.Eliminator.value), 10),
+        ):
+            with self.subTest(team1=row["Team1"], team2=row["Team2"], bad_team=bad_team):
+                db = FakeSurrenderDb(row)
+                service = MatchService(MatchRepository(db))
+                with self.assertRaises(HTTPException) as raised:
+                    service.surrender(7, MatchSurrenderRequest(team_id=bad_team))
+                self.assertEqual(raised.exception.status_code, 400)
+                self.assertEqual(db.committed, 0)
+
+    def test_surrender_rejects_already_played_match_without_overwriting_result(self):
+        row = _match_row(
+            Status=MatchStatus.Played.value,
+            Outcome=MatchOutcome.Team1Win.value,
+            NetPoints=5,
+            Duration=REGULATION_SECONDS,
+        )
+        db = FakeSurrenderDb(row)
+        service = MatchService(MatchRepository(db))
+        with self.assertRaises(HTTPException) as raised:
+            service.surrender(7, MatchSurrenderRequest(team_id=10))
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertEqual(db.row["Outcome"], MatchOutcome.Team1Win.value)
+        self.assertEqual(db.row["NetPoints"], 5)
+        self.assertIsNone(db.row["SurrenderedBy"])
+        self.assertEqual(db.committed, 0)
+
+    def test_league_surrender_awards_other_team_win_with_zero_net_points_and_syncs_playoffs(self):
+        for surrendering_team, expected_outcome, winner_team, loser_team in (
+            (10, MatchOutcome.Team2Win.value, 20, 10),
+            (20, MatchOutcome.Team1Win.value, 10, 20),
+        ):
+            with self.subTest(surrendering_team=surrendering_team):
+                db = FakeSurrenderDb(_match_row(Category=MatchCategory.League.value), participant_count=1)
+                repo = MatchRepository(db)
+                synced_seasons: list[int] = []
+                repo._sync_playoff_schedule = lambda season_id: synced_seasons.append(season_id)
+                service = MatchService(repo)
+
+                result = service.surrender(7, MatchSurrenderRequest(team_id=surrendering_team))
+                self.assertEqual(result.status, MatchStatus.Played.value)
+                self.assertEqual(result.outcome, expected_outcome)
+                self.assertEqual(result.net_points, 0)
+                self.assertEqual(result.surrendered_by, surrendering_team)
+                self.assertFalse(result.golden_strike)
+                self.assertIsNone(result.started_at)
+                self.assertIsNotNone(result.completed_at)
+                self.assertEqual(synced_seasons, [3])
+                self.assertTrue(
+                    any("CompletedAt = COALESCE(CompletedAt, SYSUTCDATETIME())" in sql for sql, _ in db.executed)
+                )
+
+                # League standings award 2 points to the non-surrendering team and 0 net points.
+                records: dict[int, dict] = {}
+                apply_league_result(records, 10, 20, result.outcome, result.net_points)
+                self.assertEqual(records[winner_team]["points"], 2)
+                self.assertEqual(records[winner_team]["net"], 0)
+                self.assertEqual(records[loser_team]["points"], 0)
+                self.assertEqual(records[loser_team]["net"], 0)
+
+    def test_knockout_and_other_categories_surrender_without_scorecard_and_advance_winner(self):
+        for category in (
+            MatchCategory.Final,
+            MatchCategory.Eliminator,
+            MatchCategory.Qualifier1,
+            MatchCategory.Qualifier2,
+            MatchCategory.Friendly,
+            MatchCategory.GoldenStrike,
+        ):
+            with self.subTest(category=category):
+                league_table = [
+                    {"TeamId": 1, "Points": 10, "TotalNetPoints": 12, "HeadToHeadWins": 0, "GoldenStrikeWins": 0, "MatchesPlayed": 5},
+                    {"TeamId": 10, "Points": 8, "TotalNetPoints": 6, "HeadToHeadWins": 0, "GoldenStrikeWins": 0, "MatchesPlayed": 5},
+                    {"TeamId": 20, "Points": 6, "TotalNetPoints": 2, "HeadToHeadWins": 0, "GoldenStrikeWins": 0, "MatchesPlayed": 5},
+                ]
+                db = FakeSurrenderDb(
+                    _match_row(Category=category.value, Team1=10, Team2=20, Order=16),
+                    participant_count=6,
+                    league_table=league_table,
+                )
+                repo = MatchRepository(db)
+                service = MatchService(repo)
+
+                result = service.surrender(7, MatchSurrenderRequest(team_id=10))
+                self.assertEqual(result.status, MatchStatus.Played.value)
+                self.assertEqual(result.outcome, MatchOutcome.Team2Win.value)
+                self.assertEqual(result.net_points, 0)
+                self.assertEqual(result.surrendered_by, 10)
+                self.assertFalse(result.golden_strike)
+                self.assertIsNone(result.started_at)
+                self.assertEqual(repo._knockout_winner(3, db.row), 20)
+
+                if category == MatchCategory.Eliminator:
+                    # Eliminator surrender by Team 10 advances Team 20 into the Final alongside #1 seed (Team 1).
+                    inserts = [
+                        params
+                        for sql, params in db.executed
+                        if sql.startswith("INSERT INTO tblMatches") and params and params[3] == MatchCategory.Final.value
+                    ]
+                    self.assertEqual(len(inserts), 1)
+                    self.assertEqual((inserts[0][0], inserts[0][1]), (1, 20))
+
+    def test_reset_clears_surrendered_by_along_with_other_result_fields(self):
+        db = FakeSurrenderDb(
+            _match_row(
+                Status=MatchStatus.Played.value,
+                Outcome=MatchOutcome.Team1Win.value,
+                NetPoints=0,
+                SurrenderedBy=20,
+                CompletedAt=datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        repo = MatchRepository(db)
+        service = MatchService(repo)
+        reset_match = service.reset(7)
+        self.assertEqual(reset_match.status, MatchStatus.Scheduled.value)
+        self.assertEqual(reset_match.outcome, MatchOutcome.NotDecided.value)
+        self.assertIsNone(reset_match.net_points)
+        self.assertIsNone(reset_match.surrendered_by)
+        self.assertIsNone(reset_match.completed_at)
+        self.assertTrue(any("SurrenderedBy = NULL" in sql for sql, _ in db.executed))
+
+    def test_schedule_repository_includes_surrendered_by_and_winner(self):
+        fixture_row = {
+            "Id": 7,
+            "SeasonId": 3,
+            "Order": 1,
+            "Category": MatchCategory.League.value,
+            "Status": MatchStatus.Played.value,
+            "ScheduledDate": date(2026, 11, 21),
+            "Team1": 10,
+            "Team2": 20,
+            "Team1Name": "Alpha",
+            "Team2Name": "Beta",
+            "Outcome": MatchOutcome.Team1Win.value,
+            "NetPoints": 0,
+            "GoldenStrike": 0,
+            "TossOutcome": MatchOutcome.NotDecided.value,
+            "SurrenderedBy": 20,
+            "StartedAt": None,
+            "ExtraStartedAt": None,
+            "Duration": None,
+            "Extra": None,
+        }
+
+        class ScheduleFakeDb:
+            def cursor(self, dictionary=False):
+                class C:
+                    def execute(self, sql, params=None):
+                        self.sql = " ".join(sql.split())
+
+                    def fetchall(self):
+                        if "t1.Name AS Team1Name" in self.sql:
+                            return [dict(fixture_row)]
+                        if "FROM tblMatches WHERE Void = 0 AND Status = %s" in self.sql:
+                            return [dict(fixture_row)]
+                        if "FROM tblSeasonsTeams" in self.sql:
+                            return [{"TeamId": 10}, {"TeamId": 20}]
+                        return []
+
+                return C()
+
+        schedule = ScheduleRepository(ScheduleFakeDb()).get_schedule(3)
+        self.assertEqual(len(schedule.matches), 1)
+        match = schedule.matches[0]
+        self.assertEqual(match.surrendered_by, 20)
+        self.assertEqual(match.winner_team_id, 10)
+        self.assertEqual(match.net_points, 0)
+        self.assertEqual(match.rank_changes[0].team_id, 10)
+        self.assertEqual(match.rank_changes[0].points, 2)
+        self.assertEqual(match.rank_changes[0].net, 0)
+
+    def test_notify_summary_describes_surrender_and_awarded_winner_instead_of_won_by_zero(self):
+        team2_surrendered = {
+            "status": 3,
+            "outcome": 1,
+            "net_points": 0,
+            "team1_id": 10,
+            "team2_id": 20,
+            "team1_name": "Ghoshpara Strikers",
+            "team2_name": "Sasthitala Smashers",
+            "surrendered_by": 20,
+        }
+        text1 = summary(team2_surrendered)
+        self.assertIn("Sasthitala Smashers surrendered", text1)
+        self.assertIn("Ghoshpara Strikers awarded the match", text1)
+        self.assertNotIn("won by 0", text1)
+
+        team1_surrendered = {
+            **team2_surrendered,
+            "outcome": 2,
+            "surrendered_by": 10,
+        }
+        text2 = summary(team1_surrendered)
+        self.assertIn("Ghoshpara Strikers surrendered", text2)
+        self.assertIn("Sasthitala Smashers awarded the match", text2)
+        self.assertNotIn("won by 0", text2)
+
+    def test_widget_snapshots_and_match_route_include_surrendered_by(self):
+        from controllers.match_controller import MatchController
+        from routes import match_routes
+        from services.widget_service import WidgetSnapshots
+
+        class Source:
+            def match(self, match_id):
+                return {
+                    "id": match_id,
+                    "season_id": 3,
+                    "order": 1,
+                    "scheduled_date": "2026-11-21",
+                    "category": MatchCategory.Qualifier1.value,
+                    "status": MatchStatus.Played.value,
+                    "outcome": MatchOutcome.Team1Win.value,
+                    "net_points": 0,
+                    "duration": None,
+                    "extra": None,
+                    "golden_strike": False,
+                    "toss_outcome": 3,
+                    "surrendered_by": 20,
+                    "team1": 10,
+                    "team2": 20,
+                }
+
+            def stats(self, match_id):
+                return []
+
+            def teams(self):
+                return {10: {"name": "Alpha", "logo_url": None}, 20: {"name": "Beta", "logo_url": None}}
+
+            def team_roster(self, season_id, team_id):
+                return []
+
+            def season(self, season_id):
+                return {"id": season_id, "name": "Season 3"}
+
+            def season_matches(self, season_id):
+                return [self.match(7)]
+
+            def knockout(self, season_id):
+                return {
+                    "format": "eliminator",
+                    "slots": [
+                        {
+                            "key": "eliminator",
+                            "label": "Eliminator",
+                            "sources": ["#2", "#3"],
+                            "match_id": 7,
+                            "status": 3,
+                            "outcome": 1,
+                            "net_points": 0,
+                            "surrendered_by": 20,
+                            "team1_id": 10,
+                            "team2_id": 20,
+                            "winner_id": 10,
+                            "tied": False,
+                        }
+                    ],
+                }
+
+        snap = WidgetSnapshots(Source()).build("scorecard", 7, None)
+        self.assertEqual(snap["match"]["surrendered_by"], 20)
+        flow = WidgetSnapshots(Source()).build("season_flow", None, 3)
+        self.assertEqual(flow["matches"][0]["surrendered_by"], 20)
+        self.assertEqual(flow["knockout"]["slots"][0]["surrendered_by"], 20)
+
+        db = FakeSurrenderDb(_match_row(Category=MatchCategory.League.value), participant_count=1)
+        controller = MatchController(MatchService(MatchRepository(db)))
+        response = match_routes.surrender(7, MatchSurrenderRequest(team_id=20), db=None, controller=controller)
+        self.assertTrue(response.success)
+        self.assertEqual(response.data.surrendered_by, 20)
+        self.assertEqual(response.data.outcome, MatchOutcome.Team1Win.value)
+        self.assertEqual(response.data.net_points, 0)
 

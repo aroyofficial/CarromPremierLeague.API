@@ -1,6 +1,7 @@
 from typing import List
 from schemas.match_schema import (
     MatchCreateRequest,
+    MatchSurrenderRequest,
     MatchUpdateRequest,
     MatchResponse,
     MatchOrderResponse,
@@ -76,6 +77,33 @@ class MatchService:
         if not match:
             raise HTTPException(status_code=404, detail="Match not found")
         return match
+
+    def surrender(self, match_id: int, request: MatchSurrenderRequest | int) -> MatchResponse:
+        team_id = (
+            request.team_id
+            if hasattr(request, "team_id")
+            else (request["team_id"] if isinstance(request, dict) else request)
+        )
+        match = self.get_by_id(match_id)
+        if match.status == MatchStatus.Played.value:
+            raise HTTPException(
+                status_code=400,
+                detail="A finished match cannot be surrendered.",
+            )
+        if match.team1 is None or match.team2 is None or team_id not in (match.team1, match.team2):
+            raise HTTPException(
+                status_code=400,
+                detail="The surrendering team must be one of the two teams in the match.",
+            )
+        outcome = (
+            MatchOutcome.Team2Win.value
+            if team_id == match.team1
+            else MatchOutcome.Team1Win.value
+        )
+        surrendered = self.repository.surrender(match_id, int(team_id), outcome)
+        if not surrendered:
+            raise HTTPException(status_code=404, detail="Match not found")
+        return surrendered
 
     def reset(self, match_id: int) -> MatchResponse:
         self.get_by_id(match_id)

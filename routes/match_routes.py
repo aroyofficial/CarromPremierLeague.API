@@ -16,6 +16,7 @@ from services.webhooks.enqueue import (
 )
 from schemas.match_schema import (
     MatchCreateRequest,
+    MatchSurrenderRequest,
     MatchUpdateRequest,
     MatchResponse,
     MatchOrderResponse,
@@ -107,6 +108,23 @@ def update(match_id: int, request: MatchUpdateRequest, db=Depends(get_db), contr
     return ApiResponse(
         success=True,
         message="Match updated successfully",
+        data=data
+    )
+
+
+@router.post("/{match_id}/surrender", response_model=ApiResponse[MatchResponse], dependencies=[Depends(require_permission("matches.update"))])
+def surrender(match_id: int, request: MatchSurrenderRequest, db=Depends(get_db), controller: MatchController = Depends(get_controller)):
+    before = load_notice(db, match_id) if _armed() else None
+    before_wh = before if before is not None else load_match_snapshot(db, match_id)
+    data = controller.surrender(match_id, request)
+    after = load_notice(db, match_id) if _armed() else None
+    _publish(db, controller, "updated", before, after, match_id)
+    after_wh = after if after is not None else load_match_snapshot(db, match_id)
+    publish_match_webhooks(db, "updated", before_wh, after_wh)
+    publish_match_side_effect_webhooks(db, controller.service.repository.notices, {match_id})
+    return ApiResponse(
+        success=True,
+        message="Match surrendered successfully",
         data=data
     )
 

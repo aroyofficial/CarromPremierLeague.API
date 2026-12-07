@@ -66,7 +66,7 @@ def _side_scores(players: list[SchedulePlayerStat], team1_id: int, team2_id: int
 
 
 def _score_result(match: ScheduleMatch) -> Optional[tuple[int, int]]:
-    if match.team1_id is None or match.team2_id is None:
+    if match.surrendered_by is not None or match.team1_id is None or match.team2_id is None:
         return None
     scored = _side_scores(match.players, match.team1_id, match.team2_id)
     if scored is None:
@@ -257,7 +257,8 @@ class ScheduleRepository:
             SELECT
                 m.Id, m.SeasonId, m.[Order], m.Category, m.Status, m.ScheduledDate,
                 m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
-                m.Outcome, m.NetPoints, m.GoldenStrike, m.TossOutcome, m.StartedAt, m.ExtraStartedAt,
+                m.Outcome, m.NetPoints, m.GoldenStrike, m.TossOutcome, m.SurrenderedBy,
+                m.StartedAt, m.ExtraStartedAt,
                 m.Duration, m.Extra
             FROM tblMatches m
             LEFT JOIN tblTeams t1 ON t1.Id = m.Team1 AND t1.Void = 0
@@ -273,7 +274,7 @@ class ScheduleRepository:
         cursor = self.db.cursor(dictionary=True)
         cursor.execute(
             """
-            SELECT Id, SeasonId, [Order], Team1, Team2, Outcome, Category, Status, NetPoints
+            SELECT Id, SeasonId, [Order], Team1, Team2, Outcome, Category, Status, NetPoints, SurrenderedBy
             FROM tblMatches
             WHERE Void = 0
               AND Status = %s
@@ -432,6 +433,7 @@ class ScheduleRepository:
             golden_strike=_as_bool(fixture.get("GoldenStrike")),
             winner_team_id=winner_team_id,
             toss_outcome=int(fixture["TossOutcome"]) if fixture.get("TossOutcome") is not None else None,
+            surrendered_by=int(fixture["SurrenderedBy"]) if fixture.get("SurrenderedBy") is not None else None,
             started_at=_as_utc_iso(fixture.get("StartedAt")),
             extra_started_at=_as_utc_iso(fixture.get("ExtraStartedAt")),
             duration=int(fixture["Duration"]) if fixture.get("Duration") is not None else None,

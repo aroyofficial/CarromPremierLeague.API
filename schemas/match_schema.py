@@ -41,12 +41,17 @@ class MatchUpdateRequest(BaseModel):
     extra: Optional[int] = Field(default=None, ge=0)
     golden_strike: Optional[bool] = None
     status: Optional[int] = Field(default=None, ge=1, le=3)
-    net_points: Optional[int] = Field(default=None, ge=0, le=9)
+    # Nine coins separate the colours. A league Queen adds one more, so the margin can be 10.
+    net_points: Optional[int] = Field(default=None, ge=0, le=10)
     outcome: Optional[int] = Field(default=None, ge=1, le=3)
     toss_outcome: Optional[int] = Field(default=None, ge=1, le=3)
     is_ready: Optional[bool] = None
     # Marks a finished match complete so the stream moves on from its result, or reopens it.
     is_concluded: Optional[bool] = None
+
+
+class MatchSurrenderRequest(BaseModel):
+    team_id: int
 
 
 class MatchResponse(BaseModel):
@@ -64,6 +69,7 @@ class MatchResponse(BaseModel):
     outcome: Optional[int]
     order: int
     toss_outcome: int
+    surrendered_by: Optional[int] = None
     ready_at: Optional[datetime] = None
     started_at: Optional[datetime] = None
     extra_started_at: Optional[datetime] = None

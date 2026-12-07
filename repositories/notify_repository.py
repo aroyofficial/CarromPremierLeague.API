@@ -48,7 +48,7 @@ class NotifyRepository:
                 m.Id, m.SeasonId, s.Name AS SeasonName,
                 m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                 m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                m.UpdatedAt, m.StartedAt, m.CreatedAt
+                m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
             FROM tblMatches m
             JOIN tblSeasons s ON s.Id = m.SeasonId
             LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -74,6 +74,7 @@ class NotifyRepository:
             "category": int(row["Category"]),
             "outcome": int(row["Outcome"]) if row["Outcome"] is not None else 3,
             "net_points": int(row["NetPoints"]) if row["NetPoints"] is not None else None,
+            "surrendered_by": int(row["SurrenderedBy"]) if row.get("SurrenderedBy") is not None else None,
             "updated_at": row["UpdatedAt"],
             "started_at": row["StartedAt"],
             "created_at": row["CreatedAt"],
@@ -581,7 +582,7 @@ class NotifyRepository:
                     m.Id, m.SeasonId, s.Name AS SeasonName,
                     m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                     m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                    m.UpdatedAt, m.StartedAt, m.CreatedAt
+                    m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
                 FROM tblMatches m
                 JOIN tblSeasons s ON s.Id = m.SeasonId
                 LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -598,7 +599,7 @@ class NotifyRepository:
                     m.Id, m.SeasonId, s.Name AS SeasonName,
                     m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                     m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                    m.UpdatedAt, m.StartedAt, m.CreatedAt
+                    m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
                 FROM tblMatches m
                 JOIN tblSeasons s ON s.Id = m.SeasonId
                 LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -618,7 +619,7 @@ class NotifyRepository:
                 m.Id, m.SeasonId, s.Name AS SeasonName,
                 m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                 m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                m.UpdatedAt, m.StartedAt, m.CreatedAt
+                m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
             FROM tblMatches m
             JOIN tblSeasons s ON s.Id = m.SeasonId
             LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -819,7 +820,7 @@ class NotifyRepository:
                 m.Id, m.SeasonId, s.Name AS SeasonName,
                 m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                 m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                m.UpdatedAt, m.StartedAt, m.CreatedAt
+                m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
             FROM tblMatches m
             JOIN tblSeasons s ON s.Id = m.SeasonId
             LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -840,7 +841,7 @@ class NotifyRepository:
                 m.Id, m.SeasonId, s.Name AS SeasonName,
                 m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                 m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                m.UpdatedAt, m.StartedAt, m.CreatedAt
+                m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
             FROM tblMatches m
             JOIN tblSeasons s ON s.Id = m.SeasonId
             LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -901,7 +902,7 @@ class NotifyRepository:
                 m.Id, m.SeasonId, s.Name AS SeasonName,
                 m.Team1, m.Team2, t1.Name AS Team1Name, t2.Name AS Team2Name,
                 m.ScheduledDate, m.Status, m.Void, m.Category, m.Outcome, m.NetPoints,
-                m.UpdatedAt, m.StartedAt, m.CreatedAt
+                m.SurrenderedBy, m.UpdatedAt, m.StartedAt, m.CreatedAt
             FROM tblMatches m
             JOIN tblSeasons s ON s.Id = m.SeasonId
             LEFT JOIN tblTeams t1 ON t1.Id = m.Team1
@@ -967,6 +968,7 @@ class NotifyRepository:
             "category": int(row["Category"]),
             "outcome": int(row["Outcome"]) if row["Outcome"] is not None else 3,
             "net_points": int(row["NetPoints"]) if row["NetPoints"] is not None else None,
+            "surrendered_by": int(row["SurrenderedBy"]) if row.get("SurrenderedBy") is not None else None,
             "updated_at": row["UpdatedAt"],
             "started_at": row["StartedAt"],
             "created_at": row["CreatedAt"],

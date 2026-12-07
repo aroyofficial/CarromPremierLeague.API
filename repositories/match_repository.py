@@ -65,6 +65,7 @@ class MatchRepository:
             outcome=row["Outcome"],
             order=row["Order"],
             toss_outcome=row["TossOutcome"],
+            surrendered_by=row.get("SurrenderedBy"),
             ready_at=row.get("ReadyAt"),
             started_at=row.get("StartedAt"),
             extra_started_at=row.get("ExtraStartedAt"),
@@ -404,7 +405,7 @@ class MatchRepository:
         cursor = self.db.cursor(dictionary=True)
         cursor.execute(
             """
-            SELECT Id, Category, Status, Team1, Team2, Outcome, NetPoints, [Order]
+            SELECT Id, Category, Status, Team1, Team2, Outcome, NetPoints, SurrenderedBy, [Order]
             FROM tblMatches
             WHERE SeasonId = %s
               AND Category IN (%s, %s, %s, %s)
@@ -481,7 +482,7 @@ class MatchRepository:
         cursor = self.db.cursor(dictionary=True)
         cursor.execute(
             """
-            SELECT Id, Team1, Team2, Status, Outcome
+            SELECT Id, Team1, Team2, Status, Outcome, SurrenderedBy
             FROM tblMatches
             WHERE SeasonId = %s
               AND Category = %s
@@ -503,6 +504,7 @@ class MatchRepository:
                     "team2": int(row["Team2"]),
                     "status": int(row["Status"]),
                     "winner": winner,
+                    "surrendered_by": int(row["SurrenderedBy"]) if row.get("SurrenderedBy") is not None else None,
                 }
             )
         return rows
@@ -545,6 +547,7 @@ class MatchRepository:
                     "status": int(row["Status"]) if row else None,
                     "outcome": int(row["Outcome"]) if row and row.get("Outcome") is not None else None,
                     "net_points": row.get("NetPoints") if row else None,
+                    "surrendered_by": int(row["SurrenderedBy"]) if row and row.get("SurrenderedBy") is not None else None,
                     "team1_id": int(team1) if team1 is not None else None,
                     "team2_id": int(team2) if team2 is not None else None,
                     "winner_id": winner_id,
@@ -761,6 +764,42 @@ class MatchRepository:
 
         return updated_match
 
+    def surrender(self, match_id: int, team_id: int, outcome: int) -> Optional[MatchResponse]:
+        cursor = self.db.cursor()
+        cursor.execute(
+            """
+            UPDATE tblMatches
+            SET Status = %s,
+                Outcome = %s,
+                NetPoints = %s,
+                SurrenderedBy = %s,
+                CompletedAt = COALESCE(CompletedAt, SYSUTCDATETIME()),
+                UpdatedAt = SYSUTCDATETIME()
+            WHERE Id = %s AND Void = 0
+            """,
+            (MatchStatus.Played.value, outcome, 0, team_id, match_id),
+        )
+
+        updated_match = self.get_by_id(match_id)
+        if (
+            updated_match is not None
+            and updated_match.status == 3
+            and updated_match.category
+            in (
+                MatchCategory.League.value,
+                MatchCategory.GoldenStrike.value,
+                MatchCategory.Eliminator.value,
+                MatchCategory.Qualifier1.value,
+                MatchCategory.Qualifier2.value,
+                MatchCategory.Final.value,
+            )
+        ):
+            self._sync_playoff_schedule(updated_match.season_id)
+
+        self.db.commit()
+
+        return updated_match
+
     def reset(self, match_id: int) -> Optional[MatchResponse]:
         cursor = self.db.cursor()
         cursor.execute("DELETE FROM tblMatchStats WHERE MatchId = %s", (match_id,))
@@ -774,6 +813,7 @@ class MatchRepository:
                 Duration = NULL,
                 Extra = NULL,
                 GoldenStrike = 0,
+                SurrenderedBy = NULL,
                 ReadyAt = NULL,
                 StartedAt = NULL,
                 ExtraStartedAt = NULL,

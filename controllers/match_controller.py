@@ -1,6 +1,7 @@
 from services.match_service import MatchService
 from schemas.match_schema import (
     MatchCreateRequest,
+    MatchSurrenderRequest,
     MatchUpdateRequest,
     MatchStatsUpsertRequest
 )
@@ -22,6 +23,9 @@ class MatchController:
 
     def update(self, match_id: int, request: MatchUpdateRequest):
         return self.service.update(match_id, request)
+
+    def surrender(self, match_id: int, request: MatchSurrenderRequest):
+        return self.service.surrender(match_id, request)
 
     def reset(self, match_id: int):
         return self.service.reset(match_id)

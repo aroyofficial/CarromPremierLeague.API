@@ -232,6 +232,7 @@ class WidgetSnapshots:
             "extra": match["extra"],
             "golden_strike": match["golden_strike"],
             "toss_outcome": match["toss_outcome"],
+            "surrendered_by": match.get("surrendered_by"),
             "ready_at": match.get("ready_at"),
             "started_at": match.get("started_at"),
             "extra_started_at": match.get("extra_started_at"),
@@ -397,6 +398,7 @@ class WidgetSnapshots:
                             "team1": self._team(teams, match["team1"]),
                             "team2": self._team(teams, match["team2"]),
                             "winner": self._team(teams, match["winner"]),
+                            "surrendered_by": match.get("surrendered_by"),
                         }
                         for match in group["golden_strikes"]
                     ],
@@ -432,6 +434,7 @@ class WidgetSnapshots:
                     "status": slot.get("status"),
                     "outcome": slot.get("outcome"),
                     "net_points": slot.get("net_points"),
+                    "surrendered_by": slot.get("surrendered_by"),
                     "tied": bool(slot.get("tied")),
                     "sides": sides,
                 }

@@ -205,6 +205,10 @@ class DeliveryTests(unittest.TestCase):
     def test_alert_text_names_the_change(self):
         self.assertIn("moved from", alert_body("rescheduled", _match(scheduled_date=date(2026, 11, 20)), _match()))
         self.assertIn("won by 4", summary(_match(status=3, outcome=1, net_points=4)))
+        surrendered = summary(_match(status=3, outcome=1, net_points=0, surrendered_by=2))
+        self.assertIn("Blue surrendered", surrendered)
+        self.assertIn("Red awarded the match", surrendered)
+        self.assertNotIn("won by 0", surrendered)
         payload = push_payload("live", _match(status=2), None, "https://league.example")
         self.assertNotIn("priv", str(payload))
         self.assertEqual(payload["url"], "https://league.example/schedule#match-12")
