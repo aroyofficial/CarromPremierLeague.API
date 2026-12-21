@@ -104,6 +104,25 @@ class MatchStatsUpsertRequest(BaseModel):
     stats: List[MatchStatUpsertItem] = Field(min_length=1)
 
 
+class MatchLineupTeamRequest(BaseModel):
+    team_id: int = Field(gt=0)
+    player_ids: List[int]
+
+
+class MatchLineupRequest(BaseModel):
+    teams: List[MatchLineupTeamRequest] = Field(min_length=1)
+
+
+class MatchLineupTeamResponse(BaseModel):
+    team_id: int
+    player_ids: List[int]
+
+
+class MatchLineupResponse(BaseModel):
+    match_id: int
+    teams: List[MatchLineupTeamResponse]
+
+
 class MatchStatResponse(BaseModel):
     match_id: int
     player_id: int

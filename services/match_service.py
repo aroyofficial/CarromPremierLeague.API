@@ -1,6 +1,9 @@
 from typing import List
 from schemas.match_schema import (
     MatchCreateRequest,
+    MatchLineupRequest,
+    MatchLineupResponse,
+    MatchLineupTeamResponse,
     MatchSurrenderRequest,
     MatchUpdateRequest,
     MatchResponse,
@@ -51,9 +54,100 @@ class MatchService:
     def get_all(self, season_id: int = None) -> List[MatchResponse]:
         return self.repository.get_all(season_id=season_id)
 
+    PLAYERS_PER_MATCH = 2
+
+    def _roster_by_team(self, match_id: int) -> dict:
+        roster: dict[int, set] = {}
+        for row in self.repository.get_match_roster_players(match_id):
+            roster.setdefault(int(row["TeamId"]), set()).add(int(row["PlayerId"]))
+        return roster
+
+    def _lineup_by_team(self, match) -> dict:
+        lineup: dict[int, list] = {team_id: [] for team_id in (match.team1, match.team2) if team_id}
+        for row in self.repository.get_lineup(match.id):
+            team_id = int(row["TeamId"])
+            if team_id in lineup:
+                lineup[team_id].append(int(row["PlayerId"]))
+        return lineup
+
+    def get_lineup(self, match_id: int) -> MatchLineupResponse:
+        match = self.get_by_id(match_id)
+        lineup = self._lineup_by_team(match)
+        return MatchLineupResponse(
+            match_id=match.id,
+            teams=[
+                MatchLineupTeamResponse(team_id=team_id, player_ids=sorted(player_ids))
+                for team_id, player_ids in lineup.items()
+            ],
+        )
+
+    def save_lineup(self, match_id: int, request: MatchLineupRequest) -> MatchLineupResponse:
+        match = self.get_by_id(match_id)
+        if match.status != MatchStatus.Scheduled.value:
+            raise HTTPException(
+                status_code=400,
+                detail="The playing players can be confirmed only before the match starts.",
+            )
+        if not match.team1 or not match.team2:
+            raise HTTPException(status_code=400, detail="Both teams must be assigned before confirming who plays.")
+
+        roster = self._roster_by_team(match_id)
+        selections: dict[int, list] = {}
+        for team in request.teams:
+            if team.team_id not in (match.team1, match.team2):
+                raise HTTPException(status_code=400, detail="A lineup team must be one of the two teams in the match.")
+            if team.team_id in selections:
+                raise HTTPException(status_code=400, detail="Each team can be confirmed only once.")
+            selections[team.team_id] = list(team.player_ids)
+
+        for team_id in (match.team1, match.team2):
+            player_ids = selections.get(team_id)
+            if player_ids is None:
+                raise HTTPException(status_code=400, detail="Confirm the two players for both teams.")
+            if len(player_ids) != self.PLAYERS_PER_MATCH or len(set(player_ids)) != self.PLAYERS_PER_MATCH:
+                raise HTTPException(status_code=400, detail="Exactly two players must be confirmed for each team.")
+            if not set(player_ids) <= roster.get(team_id, set()):
+                raise HTTPException(
+                    status_code=400,
+                    detail="A confirmed player must be on that team's roster for this season.",
+                )
+
+        self.repository.replace_lineup(match_id, selections)
+        return self.get_lineup(match_id)
+
+    def _validate_start_lineup(self, match) -> None:
+        """A team carrying more than two players needs its playing two confirmed
+        before the match can start; a team of exactly two fields those two."""
+        roster = self._roster_by_team(match.id)
+        lineup = self._lineup_by_team(match)
+        for team_id in (match.team1, match.team2):
+            players = roster.get(team_id, set())
+            if len(players) < self.PLAYERS_PER_MATCH:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Each team needs at least two rostered players before a match can start.",
+                )
+            if len(players) == self.PLAYERS_PER_MATCH:
+                continue
+            chosen = lineup.get(team_id, [])
+            if len(chosen) != self.PLAYERS_PER_MATCH or not set(chosen) <= players:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Confirm which two players are playing for each team with more than two players before starting the match.",
+                )
+
     def update(self, match_id: int, request: MatchUpdateRequest) -> MatchResponse:
         match = self.get_by_id(match_id)
         update_data = request.model_dump(exclude_unset=True)
+        if (
+            match.status == MatchStatus.Scheduled.value
+            and update_data.get("status") == MatchStatus.InProgress.value
+            and match.team1
+            and match.team2
+            # A Golden Strike match has no scorecard players to confirm.
+            and match.category != MatchCategory.GoldenStrike.value
+        ):
+            self._validate_start_lineup(match)
         completing = update_data.get("status", match.status) == MatchStatus.Played.value
         clock = SettingsRepository(self.repository.db).get()
         # A knockout result, extra time and a Golden Strike all depend on the scorecard, so the API reads it

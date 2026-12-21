@@ -803,6 +803,7 @@ class MatchRepository:
     def reset(self, match_id: int) -> Optional[MatchResponse]:
         cursor = self.db.cursor()
         cursor.execute("DELETE FROM tblMatchStats WHERE MatchId = %s", (match_id,))
+        cursor.execute("DELETE FROM tblMatchPlayers WHERE MatchId = %s", (match_id,))
         cursor.execute(
             """
             UPDATE tblMatches
@@ -917,7 +918,8 @@ class MatchRepository:
 
         return self.get_stats(match_id)
 
-    def players_on_match_teams(self, match_id: int) -> list[dict]:
+    def get_match_roster_players(self, match_id: int) -> list[dict]:
+        """Every player rostered to either team in the match, bench included."""
         query = """
             SELECT pst.PlayerId, pst.TeamId
             FROM tblMatches m
@@ -927,6 +929,60 @@ class MatchRepository:
              AND pst.TeamId IN (m.Team1, m.Team2)
             WHERE m.Id = %s
               AND m.Void = 0
+        """
+        cursor = self.db.cursor(dictionary=True)
+        cursor.execute(query, (match_id,))
+        return cursor.fetchall()
+
+    def get_lineup(self, match_id: int) -> list[dict]:
+        query = """
+            SELECT TeamId, PlayerId
+            FROM tblMatchPlayers
+            WHERE MatchId = %s
+              AND Void = 0
+            ORDER BY TeamId, PlayerId
+        """
+        cursor = self.db.cursor(dictionary=True)
+        cursor.execute(query, (match_id,))
+        return cursor.fetchall()
+
+    def replace_lineup(self, match_id: int, selections: dict) -> list[dict]:
+        cursor = self.db.cursor()
+        cursor.execute("DELETE FROM tblMatchPlayers WHERE MatchId = %s", (match_id,))
+        for team_id, player_ids in selections.items():
+            for player_id in player_ids:
+                cursor.execute(
+                    "INSERT INTO tblMatchPlayers (MatchId, TeamId, PlayerId) VALUES (%s, %s, %s)",
+                    (match_id, team_id, player_id),
+                )
+        self.db.commit()
+        return self.get_lineup(match_id)
+
+    def players_on_match_teams(self, match_id: int) -> list[dict]:
+        """The players who may appear on the scorecard: the confirmed lineup
+        when one was saved for this match, otherwise the full roster."""
+        query = """
+            SELECT pst.PlayerId, pst.TeamId
+            FROM tblMatches m
+            JOIN tblPlayersSeasonsTeams pst
+              ON pst.SeasonId = m.SeasonId
+             AND pst.Void = 0
+             AND pst.TeamId IN (m.Team1, m.Team2)
+            WHERE m.Id = %s
+              AND m.Void = 0
+              AND (
+                    NOT EXISTS (
+                        SELECT 1 FROM tblMatchPlayers mp
+                        WHERE mp.MatchId = m.Id AND mp.Void = 0
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM tblMatchPlayers mp
+                        WHERE mp.MatchId = m.Id
+                          AND mp.PlayerId = pst.PlayerId
+                          AND mp.TeamId = pst.TeamId
+                          AND mp.Void = 0
+                    )
+                  )
         """
         cursor = self.db.cursor(dictionary=True)
         cursor.execute(query, (match_id,))
@@ -977,6 +1033,16 @@ class MatchRepository:
             cursor.execute(
                 """
                 DELETE FROM tblMatchStats
+                WHERE MatchId IN (
+                    SELECT Id FROM tblMatches
+                    WHERE SeasonId = %s AND Void = 0 AND Status = %s
+                )
+                """,
+                (season_id, MatchStatus.Scheduled.value),
+            )
+            cursor.execute(
+                """
+                DELETE FROM tblMatchPlayers
                 WHERE MatchId IN (
                     SELECT Id FROM tblMatches
                     WHERE SeasonId = %s AND Void = 0 AND Status = %s

@@ -1,7 +1,5 @@
 import unittest
 
-from fastapi import HTTPException
-
 from schemas.roster_schema import RosterResponse, TeamRosterPlayer, TeamRosterResponse
 from services.roster_service import RosterService
 
@@ -24,14 +22,17 @@ class Repository:
 
 
 class TestRosterLimit(unittest.TestCase):
-    def test_a_third_player_is_refused(self):
+    def test_a_third_player_can_be_assigned(self):
         repository = Repository([player(1), player(2)])
-        with self.assertRaises(HTTPException) as caught:
-            RosterService(repository).assign_player(1, 2, 3)
-        self.assertEqual(caught.exception.status_code, 400)
-        self.assertIsNone(repository.assigned)
+        RosterService(repository).assign_player(1, 2, 3)
+        self.assertEqual(repository.assigned, (1, 2, 3))
 
-    def test_a_player_already_on_a_full_team_can_stay(self):
+    def test_a_fourth_player_can_be_assigned(self):
+        repository = Repository([player(1), player(2), player(3)])
+        RosterService(repository).assign_player(1, 2, 4)
+        self.assertEqual(repository.assigned, (1, 2, 4))
+
+    def test_a_player_already_on_the_team_can_stay(self):
         repository = Repository([player(1), player(2)])
         RosterService(repository).assign_player(1, 2, 2)
         self.assertEqual(repository.assigned, (1, 2, 2))
@@ -40,3 +41,7 @@ class TestRosterLimit(unittest.TestCase):
         repository = Repository([player(1)])
         RosterService(repository).assign_player(1, 2, 3)
         self.assertEqual(repository.assigned, (1, 2, 3))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,7 @@
 from services.match_service import MatchService
 from schemas.match_schema import (
     MatchCreateRequest,
+    MatchLineupRequest,
     MatchSurrenderRequest,
     MatchUpdateRequest,
     MatchStatsUpsertRequest
@@ -35,6 +36,12 @@ class MatchController:
     
     def get_next_match_order(self, season_id: int):
         return self.service.get_next_match_order(season_id)
+
+    def get_lineup(self, match_id: int):
+        return self.service.get_lineup(match_id)
+
+    def save_lineup(self, match_id: int, request: MatchLineupRequest):
+        return self.service.save_lineup(match_id, request)
 
     def get_stats(self, match_id: int):
         return self.service.get_stats(match_id)

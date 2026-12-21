@@ -16,6 +16,8 @@ from services.webhooks.enqueue import (
 )
 from schemas.match_schema import (
     MatchCreateRequest,
+    MatchLineupRequest,
+    MatchLineupResponse,
     MatchSurrenderRequest,
     MatchUpdateRequest,
     MatchResponse,
@@ -142,6 +144,24 @@ def reset(match_id: int, db=Depends(get_db), controller: MatchController = Depen
         success=True,
         message="Match reset to scheduled",
         data=data
+    )
+
+
+@router.get("/{match_id}/lineup", response_model=ApiResponse[MatchLineupResponse])
+def get_lineup(match_id: int, controller: MatchController = Depends(get_controller)):
+    return ApiResponse(
+        success=True,
+        message="Match lineup fetched successfully",
+        data=controller.get_lineup(match_id)
+    )
+
+
+@router.put("/{match_id}/lineup", response_model=ApiResponse[MatchLineupResponse], dependencies=[Depends(require_permission("matches.update"))])
+def save_lineup(match_id: int, request: MatchLineupRequest, controller: MatchController = Depends(get_controller)):
+    return ApiResponse(
+        success=True,
+        message="Match lineup confirmed",
+        data=controller.save_lineup(match_id, request)
     )
 
 
