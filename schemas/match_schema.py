@@ -26,7 +26,13 @@ class MatchCreateRequest(BaseModel):
         if (
             self.team1 is None
             and self.team2 is None
-            and self.category in (MatchCategory.Final, MatchCategory.Eliminator)
+            and self.category
+            in (
+                MatchCategory.Final,
+                MatchCategory.Eliminator,
+                MatchCategory.Qualifier1,
+                MatchCategory.Qualifier2,
+            )
         ):
             return self
         if self.team1 == self.team2:

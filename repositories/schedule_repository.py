@@ -656,9 +656,13 @@ class ScheduleRepository:
                 if team_id not in records:
                     records[team_id] = _empty_record()
                     known_teams.append(team_id)
-            scored = _score_result(match)
-            if scored is not None:
-                outcome, net_points = scored
+            if status == MatchStatus.InProgress.value:
+                scored = _score_result(match)
+                if scored is not None:
+                    outcome, net_points = scored
+                else:
+                    outcome = int(fixture.get("Outcome") or 3)
+                    net_points = int(fixture.get("NetPoints") or 0)
             else:
                 outcome = int(fixture.get("Outcome") or 3)
                 net_points = int(fixture.get("NetPoints") or 0)

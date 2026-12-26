@@ -471,8 +471,10 @@ class MatchRepository:
             return
 
         fixtures = self._knockout_plan(season_id, participant_count, schedule_golden_strikes=True)
-        if not any(team1 is not None or team2 is not None for _, team1, team2 in fixtures) and not (
-            self._all_league_matches_completed(season_id)
+        if (
+            not any(team1 is not None or team2 is not None for _, team1, team2 in fixtures)
+            and not self._all_league_matches_completed(season_id)
+            and not self._knockout_matches(season_id)
         ):
             # Nothing is settled yet and the league is still on. Show the bracket from the widget, not the schedule.
             return
@@ -649,14 +651,15 @@ class MatchRepository:
             FROM tblMatches
             WHERE Void = 0
         """
-
+        params = []
         if season_id is not None:
-            query += f" AND SeasonId = {season_id}"
+            query += " AND SeasonId = %s"
+            params.append(season_id)
 
         query += " ORDER BY `Order` ASC"
 
         cursor = self.db.cursor(dictionary=True)
-        cursor.execute(query)
+        cursor.execute(query, tuple(params))
         rows = cursor.fetchall()
 
         return [self._map(row) for row in rows]
@@ -801,6 +804,7 @@ class MatchRepository:
         return updated_match
 
     def reset(self, match_id: int) -> Optional[MatchResponse]:
+        existing = self.get_by_id(match_id)
         cursor = self.db.cursor()
         cursor.execute("DELETE FROM tblMatchStats WHERE MatchId = %s", (match_id,))
         cursor.execute("DELETE FROM tblMatchPlayers WHERE MatchId = %s", (match_id,))
@@ -825,10 +829,24 @@ class MatchRepository:
             """,
             (MatchStatus.Scheduled.value, 3, 3, match_id),
         )
+        if (
+            existing is not None
+            and existing.category
+            in (
+                MatchCategory.League.value,
+                MatchCategory.GoldenStrike.value,
+                MatchCategory.Eliminator.value,
+                MatchCategory.Qualifier1.value,
+                MatchCategory.Qualifier2.value,
+                MatchCategory.Final.value,
+            )
+        ):
+            self._sync_playoff_schedule(existing.season_id)
         self.db.commit()
         return self.get_by_id(match_id)
 
     def soft_delete(self, match_id: int) -> bool:
+        existing = self.get_by_id(match_id)
         query = """
             UPDATE tblMatches
             SET Void = 1,
@@ -838,9 +856,24 @@ class MatchRepository:
 
         cursor = self.db.cursor()
         cursor.execute(query, (match_id,))
+        deleted = cursor.rowcount > 0
+        if (
+            deleted
+            and existing is not None
+            and existing.category
+            in (
+                MatchCategory.League.value,
+                MatchCategory.GoldenStrike.value,
+                MatchCategory.Eliminator.value,
+                MatchCategory.Qualifier1.value,
+                MatchCategory.Qualifier2.value,
+                MatchCategory.Final.value,
+            )
+        ):
+            self._sync_playoff_schedule(existing.season_id)
         self.db.commit()
 
-        return cursor.rowcount > 0
+        return deleted
     
     def get_order(self, season_id: int) -> MatchOrderResponse:
         query = """

@@ -906,3 +906,143 @@ class MatchSurrenderTests(unittest.TestCase):
         self.assertEqual(response.data.outcome, MatchOutcome.Team1Win.value)
         self.assertEqual(response.data.net_points, 0)
 
+    def test_completed_league_match_rank_changes_keep_queen_outcome_and_net_points(self):
+        fixture_row = {
+            "Id": 11,
+            "SeasonId": 3,
+            "Order": 1,
+            "Category": MatchCategory.League.value,
+            "Status": MatchStatus.Played.value,
+            "ScheduledDate": date(2026, 12, 27),
+            "Team1": 10,
+            "Team2": 20,
+            "Team1Name": "Alpha",
+            "Team2Name": "Beta",
+            "Outcome": MatchOutcome.Team1Win.value,
+            "NetPoints": 1,
+            "GoldenStrike": 0,
+            "TossOutcome": 1,
+            "SurrenderedBy": None,
+            "StartedAt": None,
+            "ExtraStartedAt": None,
+            "Duration": REGULATION_SECONDS,
+            "Extra": None,
+        }
+        # Scorecard shows 5 coins each (level on white/black coins), while saved result has Team 1 winning +1 via Queen
+        stat_rows = [
+            {
+                "MatchId": 11,
+                "PlayerId": 101,
+                "FirstName": "A",
+                "LastName": "One",
+                "AvatarUrl": None,
+                "RosterTeamId": 10,
+                "CoinsPocketed": 5,
+                "OpponentCoinsPocketed": 0,
+                "SingleFines": 0,
+                "DoubleFines": 0,
+                "CoinsFined": 0,
+                "StrikersPocketed": 0,
+            },
+            {
+                "MatchId": 11,
+                "PlayerId": 201,
+                "FirstName": "B",
+                "LastName": "One",
+                "AvatarUrl": None,
+                "RosterTeamId": 20,
+                "CoinsPocketed": 5,
+                "OpponentCoinsPocketed": 0,
+                "SingleFines": 0,
+                "DoubleFines": 0,
+                "CoinsFined": 0,
+                "StrikersPocketed": 0,
+            },
+        ]
+
+        class QueenScheduleDb:
+            def cursor(self, dictionary=False):
+                class C:
+                    def execute(self, sql, params=None):
+                        self.sql = " ".join(sql.split())
+
+                    def fetchall(self):
+                        if "t1.Name AS Team1Name" in self.sql:
+                            return [dict(fixture_row)]
+                        if "FROM tblMatches WHERE Void = 0 AND Status = %s" in self.sql:
+                            return [dict(fixture_row)]
+                        if "FROM tblMatchStats" in self.sql:
+                            return [dict(r) for r in stat_rows]
+                        if "FROM tblSeasonsTeams" in self.sql:
+                            return [{"TeamId": 10}, {"TeamId": 20}]
+                        return []
+
+                return C()
+
+        schedule = ScheduleRepository(QueenScheduleDb()).get_schedule(3)
+        match = schedule.matches[0]
+        self.assertEqual(match.rank_changes[0].team_id, 10)
+        self.assertEqual(match.rank_changes[0].points, 2)
+        self.assertEqual(match.rank_changes[0].net, 1)
+        self.assertEqual(match.rank_changes[1].team_id, 20)
+        self.assertEqual(match.rank_changes[1].points, 0)
+        self.assertEqual(match.rank_changes[1].net, -1)
+
+    def test_qualifier_placeholder_matches_allow_tbd_teams(self):
+        from schemas.match_schema import MatchCreateRequest
+
+        for cat in (
+            MatchCategory.Final,
+            MatchCategory.Eliminator,
+            MatchCategory.Qualifier1,
+            MatchCategory.Qualifier2,
+        ):
+            req = MatchCreateRequest(
+                team1=None,
+                team2=None,
+                scheduled_date=date(2026, 12, 27),
+                category=cat,
+                status=MatchStatus.Scheduled,
+                order=10,
+                season_id=3,
+                outcome=MatchOutcome.NotDecided,
+            )
+            self.assertIsNone(req.team1)
+            self.assertIsNone(req.team2)
+
+    def test_reset_and_soft_delete_resync_playoff_schedule(self):
+        class StubDb:
+            def __init__(self):
+                self.commits = 0
+
+            def cursor(self, dictionary=False):
+                class C:
+                    rowcount = 1
+
+                    def execute(self, sql, params=None):
+                        pass
+
+                    def fetchone(self):
+                        return None
+
+                    def fetchall(self):
+                        return []
+
+                return C()
+
+            def commit(self):
+                self.commits += 1
+
+        synced = []
+        repo = MatchRepository(StubDb())
+        repo.get_by_id = lambda mid: SimpleNamespace(
+            id=mid, season_id=3, category=MatchCategory.Eliminator.value, status=MatchStatus.Played.value
+        )
+        repo._sync_playoff_schedule = lambda sid: synced.append(sid)
+
+        repo.reset(7)
+        self.assertEqual(synced, [3])
+
+        repo.soft_delete(7)
+        self.assertEqual(synced, [3, 3])
+
