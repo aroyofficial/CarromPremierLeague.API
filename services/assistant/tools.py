@@ -391,7 +391,7 @@ ADMIN_WRITES: list[Tool] = [
     _write(
         "assign_player_to_team",
         "Assign player",
-        "Put a player in a team's roster for a season. A team holds two players.",
+        "Put a player in a team's roster for a season. The team must be associated with the season, and can hold two or more players.",
         "POST",
         "/rosters/assign",
         ("rosters.manage",),

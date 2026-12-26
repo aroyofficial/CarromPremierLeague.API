@@ -10,9 +10,15 @@ class RosterService:
         self.repository = repository
 
     def assign_player(self, season_id: int, team_id: int, player_id: int):
+        # A team must be associated with the season before players can be rostered to it.
         # A season roster has no upper limit: a team needs at least two players to
         # field a match, and any extra players are a bench the playing two are
         # picked from before each match (see the match lineup).
+        if not self.repository.is_team_in_season(season_id, team_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Team must be associated with this season before assigning players.",
+            )
         try:
             result = self.repository.assign_player(
                 season_id,

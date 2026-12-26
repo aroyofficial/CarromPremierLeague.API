@@ -918,6 +918,20 @@ class MatchRepository:
 
         return self.get_stats(match_id)
 
+    def is_team_in_season(self, season_id: int, team_id: int) -> bool:
+        cursor = self.db.cursor()
+        cursor.execute(
+            """
+            SELECT 1
+            FROM tblSeasonsTeams
+            WHERE SeasonId = %s
+              AND TeamId = %s
+              AND Void = 0
+            """,
+            (season_id, team_id),
+        )
+        return cursor.fetchone() is not None
+
     def get_match_roster_players(self, match_id: int) -> list[dict]:
         """Every player rostered to either team in the match, bench included."""
         query = """

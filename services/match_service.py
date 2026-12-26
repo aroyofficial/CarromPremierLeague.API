@@ -31,6 +31,17 @@ class MatchService:
     def __init__(self, repository: MatchRepository):
         self.repository = repository
 
+    def _validate_season_teams(self, season_id: int, team_ids: list[int]) -> None:
+        check = getattr(self.repository, "is_team_in_season", None)
+        if not callable(check):
+            return
+        for team_id in team_ids:
+            if team_id is not None and not check(season_id, team_id):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Both teams must be associated with this season.",
+                )
+
     def create(self, request: MatchCreateRequest) -> MatchResponse:
         if request.status != MatchStatus.Scheduled:
             raise HTTPException(status_code=400, detail="New matches must be scheduled before they can start.")
@@ -43,6 +54,7 @@ class MatchService:
             )
         if request.outcome != MatchOutcome.NotDecided or request.net_points is not None:
             raise HTTPException(status_code=400, detail="A newly scheduled match cannot include a result.")
+        self._validate_season_teams(request.season_id, [request.team1, request.team2])
         return self.repository.create(request)
 
     def get_by_id(self, match_id: int) -> MatchResponse:
@@ -139,6 +151,13 @@ class MatchService:
     def update(self, match_id: int, request: MatchUpdateRequest) -> MatchResponse:
         match = self.get_by_id(match_id)
         update_data = request.model_dump(exclude_unset=True)
+        changed_teams = [
+            update_data[key]
+            for key in ("team1", "team2")
+            if key in update_data and update_data[key] is not None
+        ]
+        if changed_teams:
+            self._validate_season_teams(match.season_id, changed_teams)
         if (
             match.status == MatchStatus.Scheduled.value
             and update_data.get("status") == MatchStatus.InProgress.value

@@ -9,9 +9,13 @@ def player(player_id):
 
 
 class Repository:
-    def __init__(self, players):
+    def __init__(self, players, in_season=True):
         self.players = players
+        self.in_season = in_season
         self.assigned = None
+
+    def is_team_in_season(self, season_id, team_id):
+        return self.in_season
 
     def get_team_roster(self, season_id, team_id):
         return TeamRosterResponse(team_id=team_id, season_id=season_id, players=self.players)
@@ -41,6 +45,15 @@ class TestRosterLimit(unittest.TestCase):
         repository = Repository([player(1)])
         RosterService(repository).assign_player(1, 2, 3)
         self.assertEqual(repository.assigned, (1, 2, 3))
+
+    def test_unassociated_team_is_rejected(self):
+        from fastapi import HTTPException
+
+        repository = Repository([], in_season=False)
+        with self.assertRaises(HTTPException) as raised:
+            RosterService(repository).assign_player(1, 99, 3)
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIsNone(repository.assigned)
 
 
 if __name__ == "__main__":

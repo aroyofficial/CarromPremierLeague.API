@@ -96,7 +96,11 @@ class StatsRepository:
             INNER JOIN (
                 SELECT pst.PlayerId, pst.TeamId, t.Name AS TeamName
                 FROM tblPlayersSeasonsTeams pst
-                LEFT JOIN tblTeams t
+                INNER JOIN tblSeasonsTeams st
+                    ON st.SeasonId = pst.SeasonId
+                   AND st.TeamId = pst.TeamId
+                   AND st.Void = 0
+                INNER JOIN tblTeams t
                     ON t.Id = pst.TeamId
                    AND t.Void = 0
                 WHERE pst.SeasonId = %s

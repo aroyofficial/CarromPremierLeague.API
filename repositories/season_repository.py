@@ -188,8 +188,18 @@ class SeasonRepository:
             """,
             (season_id, team_id),
         )
+        removed = cursor.rowcount > 0
+        if removed:
+            cursor.execute(
+                """
+                UPDATE tblPlayersSeasonsTeams
+                SET Void = 1, UpdatedAt = SYSUTCDATETIME()
+                WHERE SeasonId = %s AND TeamId = %s AND Void = 0
+                """,
+                (season_id, team_id),
+            )
         self.db.commit()
-        return cursor.rowcount > 0
+        return removed
 
     def team_exists(self, team_id: int) -> bool:
         cursor = self.db.cursor()
@@ -303,19 +313,9 @@ class SeasonRepository:
                 break
         cursor.close()
 
-        count_cursor = self.db.cursor(dictionary=True)
-        count_cursor.execute(
-            """
-            SELECT COUNT(*) AS MatchCount
-            FROM tblMatches
-            WHERE SeasonId = %s AND Void = 0
-            """,
-            (season_id,),
-        )
-        count_row = count_cursor.fetchone()
-        result.data_available = int((count_row or {}).get("MatchCount") or 0) > 0
+        # Keep every team associated with the season visible even before matches are scheduled.
+        result.data_available = len(result.standings) > 0
         if not result.data_available:
-            result.standings = []
             result.winner_id = None
 
         result.standings = arrange_standings(result.standings)

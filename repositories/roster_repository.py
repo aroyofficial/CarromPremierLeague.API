@@ -19,6 +19,20 @@ class RosterRepository:
     def __init__(self, db):
         self.db = db
 
+    def is_team_in_season(self, season_id: int, team_id: int) -> bool:
+        cursor = self.db.cursor()
+        cursor.execute(
+            """
+            SELECT 1
+            FROM tblSeasonsTeams
+            WHERE SeasonId = %s
+              AND TeamId = %s
+              AND Void = 0
+            """,
+            (season_id, team_id),
+        )
+        return cursor.fetchone() is not None
+
     def assign_player(self, season_id: int, team_id: int, player_id: int) -> RosterResponse:
         cursor = self.db.cursor()
 
@@ -77,6 +91,13 @@ class RosterRepository:
                 p.AvatarUrl,
                 pst.TeamId
             FROM tblPlayersSeasonsTeams pst
+            JOIN tblSeasonsTeams st
+              ON st.SeasonId = pst.SeasonId
+             AND st.TeamId = pst.TeamId
+             AND st.Void = 0
+            JOIN tblTeams t
+              ON t.Id = pst.TeamId
+             AND t.Void = 0
             JOIN tblPlayers p ON pst.PlayerId = p.Id
             WHERE pst.SeasonId = %s
             AND pst.Void = 0
@@ -124,6 +145,10 @@ class RosterRepository:
                    p.LastName,
                    p.AvatarUrl
             FROM tblPlayersSeasonsTeams pst
+            JOIN tblSeasonsTeams st
+              ON st.SeasonId = pst.SeasonId
+             AND st.TeamId = pst.TeamId
+             AND st.Void = 0
             JOIN tblPlayers p ON pst.PlayerId = p.Id
             WHERE pst.SeasonId = %s
               AND pst.TeamId = %s
@@ -158,8 +183,12 @@ class RosterRepository:
                    t.Id AS TeamId,
                    t.Name AS TeamName
             FROM tblPlayersSeasonsTeams pst
-            JOIN tblSeasons s ON pst.SeasonId = s.Id
-            JOIN tblTeams t ON pst.TeamId = t.Id
+            JOIN tblSeasonsTeams st
+              ON st.SeasonId = pst.SeasonId
+             AND st.TeamId = pst.TeamId
+             AND st.Void = 0
+            JOIN tblSeasons s ON pst.SeasonId = s.Id AND s.Void = 0
+            JOIN tblTeams t ON pst.TeamId = t.Id AND t.Void = 0
             WHERE pst.PlayerId = %s
               AND pst.Void = 0
             ORDER BY s.Id DESC
@@ -192,8 +221,12 @@ class RosterRepository:
                    p.FirstName,
                    p.LastName
             FROM tblPlayersSeasonsTeams pst
-            JOIN tblTeams t ON pst.TeamId = t.Id
-            JOIN tblPlayers p ON pst.PlayerId = p.Id
+            JOIN tblSeasonsTeams st
+              ON st.SeasonId = pst.SeasonId
+             AND st.TeamId = pst.TeamId
+             AND st.Void = 0
+            JOIN tblTeams t ON pst.TeamId = t.Id AND t.Void = 0
+            JOIN tblPlayers p ON pst.PlayerId = p.Id AND p.Void = 0
             WHERE pst.SeasonId = %s
               AND pst.Void = 0
         """

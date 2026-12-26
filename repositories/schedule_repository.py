@@ -328,6 +328,10 @@ class ScheduleRepository:
             """
             SELECT pst.TeamId, pst.PlayerId, p.FirstName, p.LastName, p.AvatarUrl
             FROM tblPlayersSeasonsTeams pst
+            INNER JOIN tblSeasonsTeams st
+                ON st.SeasonId = pst.SeasonId
+               AND st.TeamId = pst.TeamId
+               AND st.Void = 0
             INNER JOIN tblPlayers p ON p.Id = pst.PlayerId AND p.Void = 0
             WHERE pst.SeasonId = %s AND pst.Void = 0
             ORDER BY pst.TeamId, p.FirstName, p.LastName
@@ -340,9 +344,13 @@ class ScheduleRepository:
         cursor = self.db.cursor(dictionary=True)
         cursor.execute(
             """
-            SELECT TeamId, PlayerId
-            FROM tblPlayersSeasonsTeams
-            WHERE SeasonId = %s AND Void = 0
+            SELECT pst.TeamId, pst.PlayerId
+            FROM tblPlayersSeasonsTeams pst
+            INNER JOIN tblSeasonsTeams st
+                ON st.SeasonId = pst.SeasonId
+               AND st.TeamId = pst.TeamId
+               AND st.Void = 0
+            WHERE pst.SeasonId = %s AND pst.Void = 0
             """,
             (season_id,),
         )
