@@ -1046,3 +1046,37 @@ class MatchSurrenderTests(unittest.TestCase):
         repo.soft_delete(7)
         self.assertEqual(synced, [3, 3])
 
+    def test_undo_ready_clears_saved_match_lineup(self):
+        executed = []
+
+        class StubDb:
+            def cursor(self, dictionary=False):
+                class C:
+                    rowcount = 1
+
+                    def execute(self, sql, params=None):
+                        executed.append((" ".join(sql.split()), params))
+
+                    def fetchone(self):
+                        return None
+
+                    def fetchall(self):
+                        return []
+
+                return C()
+
+            def commit(self):
+                pass
+
+        repo = MatchRepository(StubDb())
+        repo.get_by_id = lambda mid: SimpleNamespace(
+            id=mid, season_id=3, category=MatchCategory.League.value, status=MatchStatus.Scheduled.value
+        )
+
+        repo.update(7, MatchUpdateRequest(is_ready=False))
+        self.assertTrue(
+            any("DELETE FROM tblMatchPlayers WHERE MatchId = %s" in sql and params == (7,) for sql, params in executed),
+            f"Expected DELETE FROM tblMatchPlayers on undo ready, got: {executed}",
+        )
+
+

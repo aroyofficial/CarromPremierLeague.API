@@ -710,6 +710,7 @@ class MatchRepository:
             fields.append("ReadyAt = COALESCE(ReadyAt, SYSUTCDATETIME())")
         elif "is_ready" in update_data and update_data["is_ready"] is False:
             fields.append("ReadyAt = NULL")
+            cursor.execute("DELETE FROM tblMatchPlayers WHERE MatchId = %s", (match_id,))
 
         if update_data.get("is_concluded") is True:
             fields.append("ConcludedAt = COALESCE(ConcludedAt, SYSUTCDATETIME())")
