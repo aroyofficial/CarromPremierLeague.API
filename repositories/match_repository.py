@@ -2,6 +2,7 @@ from datetime import date
 from itertools import combinations
 from typing import Optional, List
 from enums.match_category import MatchCategory
+from enums.match_outcome import MatchOutcome
 from enums.match_status import MatchStatus
 from services.playoff import (
     BLUEPRINTS,
@@ -710,6 +711,9 @@ class MatchRepository:
             fields.append("ReadyAt = COALESCE(ReadyAt, SYSUTCDATETIME())")
         elif "is_ready" in update_data and update_data["is_ready"] is False:
             fields.append("ReadyAt = NULL")
+            if "toss_outcome" not in update_data:
+                fields.append("TossOutcome = %s")
+                values.append(MatchOutcome.NotDecided.value)
             cursor.execute("DELETE FROM tblMatchPlayers WHERE MatchId = %s", (match_id,))
 
         if update_data.get("is_concluded") is True:

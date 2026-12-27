@@ -1046,7 +1046,7 @@ class MatchSurrenderTests(unittest.TestCase):
         repo.soft_delete(7)
         self.assertEqual(synced, [3, 3])
 
-    def test_undo_ready_clears_saved_match_lineup(self):
+    def test_undo_ready_clears_saved_match_lineup_and_toss(self):
         executed = []
 
         class StubDb:
@@ -1077,6 +1077,15 @@ class MatchSurrenderTests(unittest.TestCase):
         self.assertTrue(
             any("DELETE FROM tblMatchPlayers WHERE MatchId = %s" in sql and params == (7,) for sql, params in executed),
             f"Expected DELETE FROM tblMatchPlayers on undo ready, got: {executed}",
+        )
+        self.assertTrue(
+            any(
+                "ReadyAt = NULL" in sql
+                and "TossOutcome = %s" in sql
+                and params == (MatchOutcome.NotDecided.value, 7)
+                for sql, params in executed
+            ),
+            f"Expected TossOutcome reset to NotDecided on undo ready, got: {executed}",
         )
 
 
