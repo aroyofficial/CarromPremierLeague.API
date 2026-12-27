@@ -1,7 +1,9 @@
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+import threading
+import time
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
@@ -11,6 +13,7 @@ from repositories.season_repository import SeasonRepository
 from repositories.settings_repository import SettingsRepository
 from repositories.stats_repository import StatsRepository
 from repositories.team_repository import TeamRepository
+from repositories.widget_repository import TOUCH_INTERVAL_SECONDS
 from schemas.auth_schema import AdminResponse
 from schemas.widget_schema import (
     SEASON_SCOPED_TYPES,
@@ -118,10 +121,74 @@ def _validate_expiry(expires_at: datetime | None) -> datetime | None:
     return normalized.replace(tzinfo=None)
 
 
+WIDGET_CACHE_TTL_SECONDS = 30.0
+
+
+class WidgetSnapshotCache:
+    """In-process read cache for widget snapshot sources, invalidated immediately on API writes."""
+
+    def __init__(self, ttl_seconds: float = WIDGET_CACHE_TTL_SECONDS):
+        self.ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._entries: dict[tuple, tuple[float, object]] = {}
+        self._generation = 0
+        self._stats_generation: dict[int, int] = {}
+
+    def get_or_load(self, key: tuple, loader, *, stats_match_id: int | None = None):
+        now = time.monotonic()
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None and hit[0] > now:
+                return hit[1]
+            gen = self._generation
+            stats_gen = self._stats_generation.get(stats_match_id, 0) if stats_match_id is not None else None
+
+        value = loader()
+
+        with self._lock:
+            if self._generation == gen and (
+                stats_match_id is None or self._stats_generation.get(stats_match_id, 0) == stats_gen
+            ):
+                self._entries[key] = (time.monotonic() + self.ttl_seconds, value)
+        return value
+
+    def invalidate_all(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._entries.clear()
+
+    def invalidate_match_stats(self, match_id: int) -> None:
+        mid = int(match_id)
+        with self._lock:
+            self._stats_generation[mid] = self._stats_generation.get(mid, 0) + 1
+            self._entries.pop(("stats", mid), None)
+
+    def prime_match_stats(self, match_id: int, stats: list[dict]) -> None:
+        mid = int(match_id)
+        with self._lock:
+            self._stats_generation[mid] = self._stats_generation.get(mid, 0) + 1
+            self._entries[("stats", mid)] = (time.monotonic() + self.ttl_seconds, list(stats))
+
+
+widget_cache = WidgetSnapshotCache()
+
+
+def invalidate_widget_cache() -> None:
+    widget_cache.invalidate_all()
+
+
+def invalidate_widget_match_stats(match_id: int) -> None:
+    widget_cache.invalidate_match_stats(match_id)
+
+
+def prime_widget_match_stats(match_id: int, stats: list[dict]) -> None:
+    widget_cache.prime_match_stats(match_id, stats)
+
+
 class DbWidgetSnapshotSource:
     """Reads the same data the public GET endpoints return, through the same repositories and services."""
 
-    def __init__(self, db):
+    def __init__(self, db, cache: WidgetSnapshotCache | None = widget_cache):
         self.matches = MatchRepository(db)
         self.teams_repo = TeamRepository(db)
         self.rosters = RosterRepository(db)
@@ -129,6 +196,12 @@ class DbWidgetSnapshotSource:
         self.season_service = SeasonService(self.seasons)
         self.stats_service = StatsService(StatsRepository(db))
         self.settings = SettingsRepository(db)
+        self._cache = cache
+
+    def _cached(self, key: tuple, loader, *, stats_match_id: int | None = None):
+        if self._cache is None:
+            return loader()
+        return self._cache.get_or_load(key, loader, stats_match_id=stats_match_id)
 
     def match_exists(self, match_id: int) -> bool:
         return self.matches.get_by_id(match_id) is not None
@@ -137,80 +210,119 @@ class DbWidgetSnapshotSource:
         return self.seasons.get_by_id(season_id) is not None
 
     def match(self, match_id: int) -> dict | None:
-        found = self.matches.get_by_id(match_id)
-        return found.model_dump(mode="json") if found else None
+        def _load():
+            found = self.matches.get_by_id(match_id)
+            return found.model_dump(mode="json") if found else None
+
+        return self._cached(("match", int(match_id)), _load)
 
     def stats(self, match_id: int) -> list[dict]:
-        return [row.model_dump(mode="json") for row in self.matches.get_stats(match_id)]
+        mid = int(match_id)
+        return self._cached(
+            ("stats", mid),
+            lambda: [row.model_dump(mode="json") for row in self.matches.get_stats(mid)],
+            stats_match_id=mid,
+        )
 
     def season(self, season_id: int) -> dict | None:
-        found = self.seasons.get_by_id(season_id)
-        return {"id": found.id, "name": found.name} if found else None
+        def _load():
+            found = self.seasons.get_by_id(season_id)
+            return {"id": found.id, "name": found.name} if found else None
+
+        return self._cached(("season", int(season_id)), _load)
 
     def season_matches(self, season_id: int) -> list[dict]:
-        return [row.model_dump(mode="json") for row in self.matches.get_all(season_id=season_id)]
+        return self._cached(
+            ("season_matches", int(season_id)),
+            lambda: [row.model_dump(mode="json") for row in self.matches.get_all(season_id=season_id)],
+        )
 
     def teams(self) -> dict[int, dict]:
-        return {team.id: {"name": team.name, "logo_url": team.logo_url} for team in self.teams_repo.get_all()}
+        return self._cached(
+            ("teams",),
+            lambda: {team.id: {"name": team.name, "logo_url": team.logo_url} for team in self.teams_repo.get_all()},
+        )
 
     def team_roster(self, season_id: int, team_id: int) -> list[dict]:
-        roster = self.rosters.get_team_roster(season_id, team_id)
-        return [
-            {
-                "player_id": player.player_id,
-                "first_name": player.first_name,
-                "last_name": player.last_name,
-                "avatar_url": getattr(player, "avatar_url", None),
-            }
-            for player in roster.players
-        ]
+        def _load():
+            roster = self.rosters.get_team_roster(season_id, team_id)
+            return [
+                {
+                    "player_id": player.player_id,
+                    "first_name": player.first_name,
+                    "last_name": player.last_name,
+                    "avatar_url": getattr(player, "avatar_url", None),
+                }
+                for player in roster.players
+            ]
+
+        return self._cached(("team_roster", int(season_id), int(team_id)), _load)
 
     def league_table(self, season_id: int) -> dict:
-        return self.season_service.get_league_table(season_id).model_dump(mode="json")
+        return self._cached(
+            ("league_table", int(season_id)),
+            lambda: self.season_service.get_league_table(season_id).model_dump(mode="json"),
+        )
 
     def top_stats(self, season_id: int, limit: int = 5) -> dict:
-        scheduled, played = self.stats_service.match_counts(season_id)
-        players = (
-            [row.model_dump(mode="json") for row in self.stats_service.get_season_top_coin_potters(season_id, limit)]
-            if played
-            else []
-        )
-        completed = bool(self.stats_service.is_league_stage_completed(season_id)) if played and players else False
-        return {
-            "matches_scheduled": int(scheduled or 0),
-            "matches_played": int(played or 0),
-            "is_league_stage_completed": completed,
-            "players": players,
-        }
+        def _load():
+            scheduled, played = self.stats_service.match_counts(season_id)
+            players = (
+                [row.model_dump(mode="json") for row in self.stats_service.get_season_top_coin_potters(season_id, limit)]
+                if played
+                else []
+            )
+            completed = bool(self.stats_service.is_league_stage_completed(season_id)) if played and players else False
+            return {
+                "matches_scheduled": int(scheduled or 0),
+                "matches_played": int(played or 0),
+                "is_league_stage_completed": completed,
+                "players": players,
+            }
+
+        return self._cached(("top_stats", int(season_id), int(limit)), _load)
 
     def knockout(self, season_id: int) -> dict:
-        return self.matches.knockout_view(season_id)
+        return self._cached(("knockout", int(season_id)), lambda: self.matches.knockout_view(season_id))
 
     def tie_breakers(self, season_id: int) -> dict:
-        return self.matches.tie_breakers(season_id)
+        return self._cached(("tie_breakers", int(season_id)), lambda: self.matches.tie_breakers(season_id))
 
     def head_to_head(self, team1_id: int | None, team2_id: int | None) -> dict | None:
         if not team1_id or not team2_id or team1_id == team2_id:
             return None
-        return self.stats_service.get_head_to_head(team1_id, team2_id).model_dump(mode="json")
+        return self._cached(
+            ("head_to_head", int(team1_id), int(team2_id)),
+            lambda: self.stats_service.get_head_to_head(team1_id, team2_id).model_dump(mode="json"),
+        )
 
     def clock_settings(self) -> dict:
-        clock = self.settings.get()
-        return {
-            "regulation_minutes": clock.regulation_minutes,
-            "extra_minutes": clock.extra_minutes,
-            "league_queen": clock.league_queen,
-            "queen_needs_cover": clock.queen_needs_cover,
-        }
+        def _load():
+            clock = self.settings.get()
+            return {
+                "regulation_minutes": clock.regulation_minutes,
+                "extra_minutes": clock.extra_minutes,
+                "league_queen": clock.league_queen,
+                "queen_needs_cover": clock.queen_needs_cover,
+            }
+
+        return self._cached(("clock_settings",), _load)
 
 
 class WidgetSnapshots:
     def __init__(self, source):
         self.source = source
+        self._build_memo: dict | None = None
 
     def _clock(self) -> dict:
+        memo = self._build_memo
+        if memo is not None and "clock" in memo:
+            return memo["clock"]
         getter = getattr(self.source, "clock_settings", None)
-        return getter() if callable(getter) else dict(DEFAULT_CLOCK)
+        value = getter() if callable(getter) else dict(DEFAULT_CLOCK)
+        if memo is not None:
+            memo["clock"] = value
+        return value
 
     def _team(self, teams: dict[int, dict], team_id: int | None) -> dict | None:
         if team_id is None:
@@ -243,6 +355,16 @@ class WidgetSnapshots:
             **self._knockout_state(match),
         }
 
+    def _team_roster(self, season_id: int, team_id: int) -> list[dict]:
+        memo = self._build_memo
+        key = ("roster", int(season_id), int(team_id))
+        if memo is not None and key in memo:
+            return memo[key]
+        value = self.source.team_roster(season_id, team_id)
+        if memo is not None:
+            memo[key] = value
+        return value
+
     def _rosters_and_players(self, match: dict) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
         stats_by_player = {int(row["player_id"]): row for row in self.source.stats(int(match["id"]))}
         rosters_view: dict[str, list[dict]] = {"team1": [], "team2": []}
@@ -251,7 +373,7 @@ class WidgetSnapshots:
         for side, team_id in (("team1", match.get("team1")), ("team2", match.get("team2"))):
             if team_id is None:
                 continue
-            for player in self.source.team_roster(match["season_id"], team_id):
+            for player in self._team_roster(match["season_id"], team_id):
                 pid = int(player["player_id"])
                 full_name = f"{player['first_name']} {player['last_name']}".strip()
                 avatar_url = player.get("avatar_url")
@@ -273,7 +395,15 @@ class WidgetSnapshots:
         getter = getattr(self.source, "head_to_head", None)
         if not callable(getter):
             return None
-        return getter(match.get("team1"), match.get("team2"))
+        team1, team2 = match.get("team1"), match.get("team2")
+        memo = self._build_memo
+        key = ("h2h", team1, team2)
+        if memo is not None and key in memo:
+            return memo[key]
+        value = getter(team1, team2)
+        if memo is not None:
+            memo[key] = value
+        return value
 
     def _knockout_state(self, match: dict, players_view: dict[str, list[dict]] | None = None) -> dict:
         """Level, decision and tied flags for a knockout match, judged by the same rules the API enforces."""
@@ -454,7 +584,12 @@ class WidgetSnapshots:
         season_id: int | None,
         flow_config: WidgetFlowConfig | None = None,
     ) -> dict:
-        payload = self._build(widget_type, match_id, season_id, flow_config)
+        previous_memo = self._build_memo
+        self._build_memo = {}
+        try:
+            payload = self._build(widget_type, match_id, season_id, flow_config)
+        finally:
+            self._build_memo = previous_memo
         # The widget sets its clock from server_now, so it must be read after every query has run, not before.
         payload["server_now"] = _utcnow().isoformat(timespec="milliseconds").replace("+00:00", "Z")
         return payload
@@ -698,7 +833,9 @@ class WidgetService:
             raise HTTPException(status_code=401, detail=INACTIVE_MESSAGE)
         if widget_status(record) != "active":
             raise HTTPException(status_code=401, detail=INACTIVE_MESSAGE)
-        self.repository.touch_last_used(int(record["id"]))
+        last_used = _as_utc(record.get("last_used_at"))
+        if last_used is None or (_utcnow() - last_used) >= timedelta(seconds=TOUCH_INTERVAL_SECONDS):
+            self.repository.touch_last_used(int(record["id"]))
         return record
 
     def snapshot(self, raw_token: str) -> dict:

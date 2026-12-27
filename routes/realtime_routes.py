@@ -32,6 +32,8 @@ KEEPALIVE_SECONDS = 15
 REVOKE_EVERY_SECONDS = 60
 # A named event, not a comment: the browser EventSource API hides comment lines, so a comment cannot prove the socket is alive.
 HEARTBEAT = "event: realtime.heartbeat\ndata: {}\n\n"
+# 2 KB padding flushes reverse-proxy buffers (Render / Cloudflare / nginx) so EventSource opens immediately.
+CONNECT_PREFACE = f"retry: 5000\n: connected {' ' * 2048}\n\n"
 
 
 def revocation_due(checked_at: float | None, now: float) -> bool:
@@ -66,7 +68,7 @@ def _stream(request: Request, channels: tuple[str, ...], queue, check=None, ends
     async def events():
         checked_at = None
         try:
-            yield "retry: 5000\n: connected\n\n"
+            yield CONNECT_PREFACE
             while True:
                 if await request.is_disconnected():
                     break
@@ -91,7 +93,7 @@ def _stream(request: Request, channels: tuple[str, ...], queue, check=None, ends
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 

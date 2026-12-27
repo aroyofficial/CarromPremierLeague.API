@@ -35,10 +35,22 @@ class TestPlan(unittest.TestCase):
 
     def test_only_an_upcoming_season_can_be_scheduled(self):
         with self.assertRaises(ValueError) as started:
-            plan_league_schedule([1, 2, 3, 4], [], date(2026, 11, 18), self.today)
+            plan_league_schedule([1, 2, 3, 4], [], date(2026, 11, 17), self.today)
         self.assertIn("upcoming", str(started.exception))
         with self.assertRaises(ValueError):
             plan_league_schedule([1, 2, 3, 4], [], None, self.today)
+
+    def test_start_date_today_allows_reschedule_only_before_any_match_starts_or_is_played(self):
+        teams = [1, 2, 3, 4]
+        scheduled_only = [match(1, 1, 2, status=1, order=1), match(2, 3, 4, status=1, order=2)]
+        pairings = plan_league_schedule(teams, scheduled_only, self.today, self.today)
+        self.assertEqual(len(pairings), 6)
+        self.assertEqual(len(plan_league_schedule(teams, [], self.today, self.today)), 6)
+
+        with self.assertRaises(ValueError):
+            plan_league_schedule(teams, [match(1, 1, 2, status=2, order=1)], self.today, self.today)
+        with self.assertRaises(ValueError):
+            plan_league_schedule(teams, [match(1, 1, 2, status=3, order=1)], self.today, self.today)
 
     def test_fewer_than_four_teams_is_rejected(self):
         with self.assertRaises(ValueError) as error:

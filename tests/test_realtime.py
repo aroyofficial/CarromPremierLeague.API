@@ -488,6 +488,18 @@ class LiveStreamTests(unittest.TestCase):
                 urllib.request.urlopen(self._url(f"/realtime/admin?ticket={ticket}"), timeout=5)
         self.assertEqual(caught.exception.code, 401)
 
+    def test_match_stats_event_reaches_public_stream_immediately(self):
+        with urllib.request.urlopen(self._url("/realtime/public"), timeout=10) as stream:
+            self._wait_for_subscribers(1)
+            realtime.publish_match_stats_updated(42, [{"player_id": 7, "coins_pocketed": 4}])
+            lines = self._read_event(stream, time.time() + 5, "match.stats.updated")
+        data_line = next(item for item in lines if item.startswith("data: "))
+        body = json.loads(data_line[len("data: "):])
+        self.assertEqual(body["eventType"], "match.stats.updated")
+        self.assertEqual(body["payload"]["area"], "matches")
+        self.assertEqual(body["payload"]["match_id"], 42)
+        self.assertEqual(body["payload"]["stats"], [{"player_id": 7, "coins_pocketed": 4}])
+
 
 if __name__ == "__main__":
     unittest.main()

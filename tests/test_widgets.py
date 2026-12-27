@@ -605,6 +605,57 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(preview_s.status_code, 200)
         self.assertEqual(preview_s.json()["data"]["season"]["id"], 5)
 
+    def test_season_flow_does_not_repeat_clock_or_roster_queries(self):
+        from services.widget_service import WidgetSnapshots, WidgetSnapshotCache
+        from schemas.widget_schema import WidgetFlowConfig
+
+        clock_calls = 0
+        roster_calls = []
+
+        class CountingSource(FakeWidgetSource):
+            def clock_settings(self):
+                nonlocal clock_calls
+                clock_calls += 1
+                return super().clock_settings()
+
+            def team_roster(self, season_id, team_id):
+                roster_calls.append((season_id, team_id))
+                return super().team_roster(season_id, team_id)
+
+        source = CountingSource()
+        # Add several more matches to the same season to prove O(1) clock reads instead of N+1.
+        for idx in range(2, 12):
+            source.matches[idx] = {
+                **source.matches[1],
+                "id": idx,
+                "order": idx,
+                "status": 1,
+                "started_at": None,
+                "toss_outcome": 3,
+            }
+        WidgetSnapshots(source).build("season_flow", None, 5, WidgetFlowConfig())
+        self.assertEqual(clock_calls, 1)
+        self.assertEqual(len(roster_calls), len(set(roster_calls)))
+
+        # Cache primes live stats without discarding season-level entries, and invalidation clears all.
+        cache = WidgetSnapshotCache(ttl_seconds=30.0)
+        loads = {"season": 0, "stats": 0}
+        self.assertEqual(cache.get_or_load(("season", 5), lambda: (loads.__setitem__("season", loads["season"] + 1) or {"id": 5})), {"id": 5})
+        self.assertEqual(cache.get_or_load(("season", 5), lambda: (loads.__setitem__("season", loads["season"] + 1) or {"id": 5})), {"id": 5})
+        self.assertEqual(loads["season"], 1)
+
+        cache.prime_match_stats(1, [{"player_id": 100, "coins_pocketed": 7}])
+        self.assertEqual(
+            cache.get_or_load(("stats", 1), lambda: (loads.__setitem__("stats", loads["stats"] + 1) or []), stats_match_id=1),
+            [{"player_id": 100, "coins_pocketed": 7}],
+        )
+        self.assertEqual(loads["stats"], 0)
+        self.assertEqual(cache.get_or_load(("season", 5), lambda: (loads.__setitem__("season", loads["season"] + 1) or {"id": 5})), {"id": 5})
+        self.assertEqual(loads["season"], 1)
+
+        cache.invalidate_all()
+        self.assertEqual(cache.get_or_load(("season", 5), lambda: (loads.__setitem__("season", loads["season"] + 1) or {"id": 5})), {"id": 5})
+        self.assertEqual(loads["season"], 2)
 
 
 if __name__ == "__main__":

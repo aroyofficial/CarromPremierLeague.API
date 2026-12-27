@@ -1,9 +1,11 @@
 from fastapi import APIRouter, Depends
 from typing import List
 from core.database import get_db
+from core.realtime import publish_match_stats_updated
 from core.response import ApiResponse
 from repositories.match_repository import MatchRepository
 from services.match_service import MatchService
+from services.widget_service import prime_widget_match_stats
 from controllers.match_controller import MatchController
 from routes.auth_routes import require_permission
 from services.notify.enqueue import load_notice, publish_match_change, publish_side_effects
@@ -177,6 +179,9 @@ def get_stats(match_id: int, controller: MatchController = Depends(get_controlle
 @router.put("/{match_id}/stats", response_model=ApiResponse[List[MatchStatResponse]], dependencies=[Depends(require_permission("matches.scorecard"))])
 def upsert_stats(match_id: int, request: MatchStatsUpsertRequest, controller: MatchController = Depends(get_controller)):
     data = controller.upsert_stats(match_id, request)
+    stats_payload = [item.model_dump(mode="json") for item in data]
+    prime_widget_match_stats(match_id, stats_payload)
+    publish_match_stats_updated(match_id, stats_payload)
     db = getattr(getattr(getattr(controller, "service", None), "repository", None), "db", None)
     publish_webhook_event(
         db,

@@ -18,7 +18,8 @@ LEAGUE = 1
 DEFAULT_ROUNDS = 1
 MAX_ROUNDS = 4
 
-UPCOMING_REQUIRED = "Matches can be scheduled only for an upcoming season."
+UPCOMING_REQUIRED = "Matches can be scheduled only for an upcoming season or on its start date before play begins."
+PLAY_STARTED_REQUIRED = "Matches cannot be rescheduled on the start date once a match has started or been played."
 TEAMS_REQUIRED = "A season needs at least four teams before matches can be scheduled."
 ROUNDS_INVALID = f"Each team can play another team between {DEFAULT_ROUNDS} and {MAX_ROUNDS} times."
 
@@ -109,8 +110,10 @@ def _kept_matches(matches):
 
 
 def plan_league_schedule(team_ids, matches, start_date: date | None, today: date, rounds: int = DEFAULT_ROUNDS):
-    if start_date is None or start_date <= today:
+    if start_date is None or start_date < today:
         raise ValueError(UPCOMING_REQUIRED)
+    if start_date == today and _kept_matches(matches):
+        raise ValueError(PLAY_STARTED_REQUIRED)
     teams = sorted({int(team_id) for team_id in team_ids})
     if len(teams) < 4:
         raise ValueError(TEAMS_REQUIRED)

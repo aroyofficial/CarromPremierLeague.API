@@ -74,6 +74,15 @@ def league_invalidated(area: str) -> RealtimeEvent:
     return _event("league.invalidated", "area", area, {"area": area})
 
 
+def match_stats_updated(match_id: int, stats: list[dict]) -> RealtimeEvent:
+    return _event(
+        "match.stats.updated",
+        "match",
+        str(int(match_id)),
+        {"area": "matches", "match_id": int(match_id), "stats": stats},
+    )
+
+
 def admin_invalidated(area: str) -> RealtimeEvent:
     return _event("admin.invalidated", "area", area, {"area": area})
 
@@ -250,6 +259,32 @@ def publish_public_change(area: str | None) -> None:
     hub.publish(PUBLIC_CHANNEL, league_invalidated(area))
 
 
+def publish_match_stats_updated(match_id: int, stats: list[dict]) -> None:
+    if not realtime_enabled():
+        return
+    hub.publish(PUBLIC_CHANNEL, match_stats_updated(match_id, stats))
+
+
+def _stats_write_match_id(method: str, path: str) -> int | None:
+    if method.upper() != "PUT":
+        return None
+    segments = _segments(path)
+    if len(segments) == 3 and segments[0] == "matches" and segments[2] == "stats" and segments[1].isdigit():
+        return int(segments[1])
+    return None
+
+
+def _invalidate_widget_for_write(method: str, path: str, area: str | None) -> None:
+    if area is None:
+        return
+    if _stats_write_match_id(method, path) is not None:
+        # `upsert_stats` primes the cache with the fresh scorecard without dropping season-level data.
+        return
+    from services.widget_service import invalidate_widget_cache
+
+    invalidate_widget_cache()
+
+
 def publish_admin_change(channel: str, area: str) -> None:
     if not realtime_enabled():
         return
@@ -310,6 +345,7 @@ class PublicChangeMiddleware:
         async def watch(message):
             if message.get("type") == "http.response.start" and 200 <= int(message.get("status", 0)) < 300:
                 if area is not None:
+                    _invalidate_widget_for_write(method, path, area)
                     publish_public_change(area)
                 for channel, notice_area in staff:
                     publish_admin_change(channel, notice_area)
